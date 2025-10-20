@@ -103,18 +103,19 @@
             }
         }
     </style>
-    <!-- Firebase SDKs -->
+    <!-- Firebase SDKs (ส่วนนี้ถูกออกแบบมาสำหรับ Canvas และจะถูกข้ามไปโดยอัตโนมัติหากนำไปใช้ภายนอก) -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         // Global variables MUST be used as provided by the Canvas environment
+        // เมื่อนำไปลง Netlify/GitHub Pages ตัวแปรเหล่านี้จะไม่มีค่า ทำให้ Firebase ไม่ทำงาน ซึ่งไม่ส่งผลกระทบต่อการทำนาย
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
         const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
         const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
 
-        let db, auth, userId = null;
+        let db, auth, userId = 'EXTERNAL-DEPLOYMENT'; // Default user ID for external use
 
         // Function to update the display once userId is known
         const updateUserIdDisplay = () => {
@@ -122,16 +123,20 @@
             if (window.userId) {
                 userIdDisplay.textContent = `รหัสผู้ใช้งาน (User ID): ${window.userId}`;
             } else {
-                userIdDisplay.textContent = `รหัสผู้ใช้งาน (User ID): ไม่สามารถระบุได้`;
+                userIdDisplay.textContent = `รหัสผู้ใช้งาน (User ID): (โหมด External Deployment)`;
             }
         };
 
         window.initFirebaseAndAuth = async () => {
+            // Check if Firebase config is available (i.e., running inside Canvas)
+            if (Object.keys(firebaseConfig).length === 0) {
+                 console.warn("Firebase config not found. Running in external deployment mode (without persistence).");
+                 window.userId = 'EXTERNAL-DEPLOYMENT';
+                 updateUserIdDisplay();
+                 return;
+            }
+            
             try {
-                if (Object.keys(firebaseConfig).length === 0) {
-                    console.error("Firebase config is missing.");
-                    return;
-                }
                 const app = initializeApp(firebaseConfig);
                 db = getFirestore(app);
                 auth = getAuth(app);
@@ -148,25 +153,25 @@
                             } else {
                                 await signInAnonymously(auth);
                             }
-                            // Re-run onAuthStateChanged listener to catch the new user
                             return;
                         }
                         window.userId = userId;
-                        updateUserIdDisplay(); // Update display immediately upon successful auth
+                        updateUserIdDisplay(); 
                         unsubscribe();
                         resolve();
                     });
                 });
                 console.log("Firebase Auth Ready. User ID:", userId);
-                updateUserIdDisplay(); // Fallback update after promise resolves
+                updateUserIdDisplay(); 
 
-                // Example of storing initialization status (not critical for this app but good practice)
+                // Example of storing initialization status
                 const docRef = doc(db, `artifacts/${appId}/users/${userId}/app_state`, "init");
                 await setDoc(docRef, { initializedAt: new Date().toISOString(), userId: userId }, { merge: true });
 
             } catch (error) {
                 console.error("Error during Firebase initialization or authentication:", error);
-                updateUserIdDisplay(); // Update display to show error if necessary
+                window.userId = 'ERROR-LOADING-FIREBASE';
+                updateUserIdDisplay();
             }
         };
 
@@ -225,20 +230,20 @@
                 <!-- Selected Card will be displayed here -->
             </div>
 
-            <!-- Loading Indicator -->
+            <!-- Loading Indicator (Updated to reflect non-API usage) -->
             <div id="loading-indicator" class="hidden text-center p-8 bg-gray-100 rounded-lg shadow-inner">
                 <div class="animate-spin inline-block w-8 h-8 border-4 border-t-4 border-red-500 border-t-transparent rounded-full mb-3"></div>
                 <p class="text-gray-700 font-semibold">
-                    กำลังตีความพลังงาน... โปรดรอสักครู่
+                    กำลังตีความพลังงาน... (ใช้ความหมายที่ถูกกำหนดไว้ล่วงหน้า)
                 </p>
             </div>
 
             <!-- Prediction Content -->
             <div id="prediction-content" class="space-y-6 p-6 bg-red-50 rounded-xl border border-red-200">
-                <!-- Prediction content from API will go here -->
+                <!-- Prediction content from hardcoded logic will go here -->
             </div>
             
-            <!-- Citation Sources -->
+            <!-- Citation Sources (Removed since no API call is made) -->
             <div id="citation-sources" class="mt-4 p-3 bg-gray-100 rounded-lg hidden">
                 <p class="text-sm font-semibold text-gray-700 mb-1">อ้างอิงและแหล่งข้อมูล:</p>
                 <ul id="sources-list" class="list-disc list-inside text-xs text-gray-600 space-y-1"></ul>
@@ -283,37 +288,9 @@
         function hideLoading() {
             document.getElementById('loading-indicator').classList.add('hidden');
         }
-
-        const API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=";
-        const API_KEY = ""; // Canvas will provide this automatically
-
-        /**
-         * Exponential Backoff Fetch for API calls
-         */
-        async function exponentialBackoffFetch(url, options, retries = 5, delay = 1000) {
-            for (let i = 0; i < retries; i++) {
-                try {
-                    const response = await fetch(url, options);
-                    if (response.status === 429 && i < retries - 1) {
-                        await new Promise(resolve => setTimeout(resolve, delay));
-                        delay *= 2; // Exponential backoff
-                        continue;
-                    }
-                    if (!response.ok) {
-                        const errorBody = await response.json();
-                        throw new Error(`API call failed: ${response.status} ${response.statusText}. Details: ${JSON.stringify(errorBody)}`);
-                    }
-                    return response;
-                } catch (error) {
-                    if (i === retries - 1) throw error;
-                    await new Promise(resolve => setTimeout(resolve, delay));
-                    delay *= 2;
-                }
-            }
-        }
         
-        // --- Application State and Data ---
-        let currentTopic = '';
+        // --- HARDCODED TAROT MEANINGS (NO API KEY REQUIRED) ---
+        
         const MAJOR_ARCANA = [
             { name_en: "The Fool", name_th: "ไพ่คนโง่ (The Fool)", num: 0 },
             { name_en: "The Magician", name_th: "ไพ่ผู้วิเศษ (The Magician)", num: 1 },
@@ -338,6 +315,163 @@
             { name_en: "Judgment", name_th: "ไพ่พิพากษา (Judgment)", num: 20 },
             { name_en: "The World", name_th: "ไพ่โลก (The World)", num: 21 }
         ];
+
+        const TAROT_MEANINGS = {
+            "The Fool": { 
+                general: "การเริ่มต้นใหม่, อิสระ, การกระโดดสู่สิ่งที่ไม่รู้, การผจญภัยที่ไร้เดียงสา, ศักยภาพที่ไร้ขีดจำกัด", 
+                Love: "รักอิสระ, การเริ่มต้นความสัมพันธ์ใหม่ๆ อย่างรวดเร็ว, ความตื่นเต้น, แต่ขาดความยั้งคิด", 
+                Career: "การเริ่มโครงการใหม่, การทำงานที่มีความเสี่ยงสูง, การลาออกไปทำตามฝัน",
+                Finance: "การใช้จ่ายตามใจ, การลงทุนที่ไม่ได้ศึกษาดีพอ, มีโอกาสทางการเงินใหม่ๆ",
+                advice: "จงเชื่อในสัญชาตญาณ แต่อย่าละเลยการวางแผนที่รอบคอบ"
+            },
+            "The Magician": { 
+                general: "พลังแห่งการสร้างสรรค์, การริเริ่ม, การมีเครื่องมือพร้อม, ความสามารถในการทำให้เกิดขึ้นจริง", 
+                Love: "ดึงดูดความสัมพันธ์ใหม่ๆ ได้, มีเสน่ห์, สามารถควบคุมสถานการณ์ความรักได้", 
+                Career: "เริ่มต้นธุรกิจ/โปรเจกต์ใหม่, ใช้ทักษะและความสามารถทั้งหมดอย่างเต็มที่, ความสำเร็จจากการลงมือทำ",
+                Finance: "มีช่องทางการสร้างรายได้ใหม่ๆ, มีความสามารถในการจัดการเงินเพื่อสร้างกำไร",
+                advice: "คุณมีพลังอยู่ในมือ จงใช้ทักษะที่มีอยู่เพื่อสร้างสรรค์ความเป็นจริงที่คุณต้องการ"
+            },
+            "The High Priestess": { 
+                general: "สัญชาตญาณ, ความรู้ภายใน, ความลับ, ภาวะที่ต้องรอคอย, ความเป็นผู้หญิง", 
+                Love: "ความสัมพันธ์ที่มีความลับ, ความรักที่ต้องใช้สัญชาตญาณนำทาง, ความผูกพันทางจิตวิญญาณ", 
+                Career: "การค้นคว้าวิจัย, การทำงานที่เกี่ยวข้องกับจิตใจ, ควรเชื่อในสัญชาตญาณมากกว่าตรรกะ",
+                Finance: "ควรสงบสติอารมณ์และรอเวลาที่เหมาะสมในการลงทุน, มีข้อมูลเชิงลึกบางอย่าง",
+                advice: "จงฟังเสียงภายในของคุณ ความจริงมักจะอยู่เบื้องหลังสิ่งที่คุณเห็น"
+            },
+            "The Empress": { 
+                general: "ความอุดมสมบูรณ์, การเลี้ยงดู, ความงาม, ธรรมชาติ, ความแม่", 
+                Love: "ความรักที่เต็มไปด้วยความอบอุ่นและการดูแล, ความสัมพันธ์ที่เติบโตและมั่นคง, โอกาสมีบุตร", 
+                Career: "ความคิดสร้างสรรค์ประสบผลสำเร็จ, สภาพแวดล้อมการทำงานที่สนับสนุน, การเป็นผู้นำด้วยความเห็นอกเห็นใจ",
+                Finance: "ความมั่งคั่งและรายได้ที่เพิ่มขึ้น, ผลผลิตจากการลงทุนที่ผ่านมา",
+                advice: "จงโอบกอดความเป็นผู้หญิงและความอุดมสมบูรณ์ในตัวคุณ และอนุญาตให้ชีวิตของคุณเบ่งบาน"
+            },
+            "The Emperor": { 
+                general: "อำนาจ, โครงสร้าง, ระเบียบวินัย, บิดา, การควบคุม", 
+                Love: "ความสัมพันธ์ที่ต้องการกฎเกณฑ์และความมั่นคง, ความเป็นผู้นำในบ้าน", 
+                Career: "การเป็นผู้บริหารหรือเจ้าของ, การสร้างโครงสร้างที่แข็งแกร่งในที่ทำงาน, ความมีอำนาจในการตัดสินใจ",
+                Finance: "ความมั่นคงทางการเงินจากการบริหารจัดการที่ดี, การลงทุนที่รอบคอบและปลอดภัย",
+                advice: "จงกำหนดกฎเกณฑ์ที่ชัดเจนและใช้ระเบียบวินัยเพื่อสร้างความมั่นคงในชีวิตของคุณ"
+            },
+            "The Hierophant": { 
+                general: "ประเพณี, ความเชื่อ, ศาสนา, คำแนะนำ, สถาบัน", 
+                Love: "ความสัมพันธ์ที่มุ่งสู่การแต่งงานตามธรรมเนียม, การได้รับคำปรึกษาจากผู้ใหญ่", 
+                Career: "การทำงานในสถาบัน, การเป็นครูหรือที่ปรึกษา, การปฏิบัติตามกฎเกณฑ์",
+                Finance: "ความมั่นคงทางการเงินจากแหล่งที่น่าเชื่อถือ, การขอคำปรึกษาทางการเงินจากผู้เชี่ยวชาญ",
+                advice: "จงหาคำแนะนำจากแหล่งที่น่าเชื่อถือ หรือใช้เวลาในการศึกษาหลักคำสอนที่เป็นประโยชน์"
+            },
+            "The Lovers": { 
+                general: "ความรัก, ความสัมพันธ์, การตัดสินใจสำคัญทางเลือก, ความสอดคล้อง", 
+                Love: "ความรักที่แท้จริง, การเลือกคู่ครอง, การมีทางแยกที่ต้องตัดสินใจในความสัมพันธ์", 
+                Career: "การเป็นหุ้นส่วนทางธุรกิจ, การตัดสินใจเลือกเส้นทางอาชีพที่สำคัญ, ความร่วมมือที่ลงตัว",
+                Finance: "การตัดสินใจร่วมทางการเงินกับคู่ค้า/คู่รัก, การลงทุนที่ต้องพิจารณาหลายทางเลือก",
+                advice: "จงเลือกด้วยหัวใจที่ซื่อสัตย์ต่อตัวเอง เพราะทางเลือกนี้จะส่งผลต่อความสัมพันธ์ในระยะยาว"
+            },
+            "The Chariot": { 
+                general: "ความมุ่งมั่น, ชัยชนะ, การควบคุม, การเคลื่อนที่ไปข้างหน้า, การเดินทาง", 
+                Love: "ความสัมพันธ์ก้าวหน้าอย่างรวดเร็ว, การฝ่าฟันอุปสรรคร่วมกัน, ความตั้งใจในการประคับประคองรัก", 
+                Career: "การบรรลุเป้าหมายที่ตั้งไว้, การเดินทางเพื่อธุรกิจ, การควบคุมสถานการณ์ในงานได้ดีเยี่ยม",
+                Finance: "การเงินมีการเคลื่อนไหวที่ดี, ชัยชนะในการลงทุนหรือการกู้ยืม",
+                advice: "จงรวบรวมพลังและความมุ่งมั่นทั้งหมดเพื่อนำพาชีวิตไปสู่ชัยชนะที่คุณปรารถนา"
+            },
+            "Strength": { 
+                general: "ความกล้าหาญ, ความเมตตา, ความอดทน, การควบคุมพลังภายใน", 
+                Love: "ความรักที่มั่นคงและอ่อนโยน, การใช้ความอดทนและความเข้าใจจัดการปัญหา", 
+                Career: "การทำงานที่ต้องใช้ความกล้าและความเมตตาควบคู่กัน, การโน้มน้าวใจผู้อื่น",
+                Finance: "ความอดทนในการบริหารเงิน, การจัดการหนี้สินด้วยความกล้าหาญและความสงบ",
+                advice: "พลังที่แท้จริงไม่ได้อยู่ที่การบังคับ แต่อยู่ที่ความอ่อนโยนและความอดทนที่คุณใช้"
+            },
+            "The Hermit": { 
+                general: "การแสวงหาความจริง, การสันโดษ, ความรอบคอบ, การนำทางด้วยตนเอง", 
+                Love: "ต้องการเวลาส่วนตัวในความสัมพันธ์, การทบทวนความรักอย่างลึกซึ้ง, อาจหมายถึงความเหงาชั่วคราว", 
+                Career: "การทำงานอิสระ, การศึกษาค้นคว้าด้วยตนเอง, การเป็นที่ปรึกษาที่ให้แสงสว่าง",
+                Finance: "ระมัดระวังในการใช้จ่าย, การศึกษาข้อมูลก่อนลงทุนด้วยตนเอง",
+                advice: "จงใช้เวลาอยู่กับตัวเองเพื่อทบทวนและค้นหาปัญญาภายใน ก่อนที่จะก้าวต่อไปในโลกภายนอก"
+            },
+            "Wheel of Fortune": { 
+                general: "โชคชะตา, จุดเปลี่ยน, วงจรของชีวิต, การเปลี่ยนแปลงที่รวดเร็ว", 
+                Love: "ความเปลี่ยนแปลงอย่างกระทันหันในความสัมพันธ์, โชคชะตานำพาความรักมาให้", 
+                Career: "โอกาสทางอาชีพที่ไม่คาดคิด, การเปลี่ยนแปลงตำแหน่งงานอย่างรวดเร็ว, การผันผวนของธุรกิจ",
+                Finance: "โชคลาภที่ไม่คาดฝัน, การพลิกผันทางการเงิน, ควรใช้โอกาสเมื่อมันมาถึง",
+                advice: "ยอมรับว่าชีวิตมีการเปลี่ยนแปลงอยู่เสมอ และเตรียมพร้อมที่จะหมุนไปตามวงล้อแห่งโชคชะตา"
+            },
+            "Justice": { 
+                general: "ความยุติธรรม, ความสมดุล, กฎหมาย, เหตุและผล, การตัดสินใจที่เที่ยงตรง", 
+                Love: "ความยุติธรรมในความสัมพันธ์, การตัดสินใจที่สมเหตุสมผล, ความสมดุลของการให้และรับ", 
+                Career: "การทำงานที่เกี่ยวข้องกับกฎหมายหรือความเป็นธรรม, การได้รับการประเมินที่เป็นกลาง",
+                Finance: "การคืนทุนที่ยุติธรรม, การทำสัญญาหรือข้อตกลงทางการเงินอย่างโปร่งใส",
+                advice: "จงทำในสิ่งที่ถูกต้องและเที่ยงธรรม เพราะสิ่งที่คุณหว่านจะส่งผลกลับมาที่คุณเสมอ"
+            },
+            "The Hanged Man": { 
+                general: "การเสียสละ, มุมมองใหม่, การหยุดนิ่งชั่วคราว, การปล่อยวาง", 
+                Love: "ต้องยอมเสียสละบางอย่างในความสัมพันธ์, ความรักที่ต้องมองจากมุมที่แตกต่าง", 
+                Career: "โครงการชะลอตัว, การต้องยอมจำนนต่อสถานการณ์เพื่อผลประโยชน์ที่ดีกว่าในอนาคต",
+                Finance: "การหยุดลงทุนชั่วคราว, การใช้เงินเพื่อการกุศลหรือสิ่งที่ต้องเสียสละ",
+                advice: "บางครั้งการหยุดอยู่กับที่และมองสิ่งต่างๆ จากมุมกลับจะช่วยให้คุณพบทางออกได้"
+            },
+            "Death": { 
+                general: "การสิ้นสุด, การเปลี่ยนแปลงครั้งใหญ่, การเริ่มต้นใหม่หลังความตายของสิ่งเก่า", 
+                Love: "การยุติความสัมพันธ์ที่เป็นพิษ, การเปลี่ยนแปลงสถานะความรักอย่างถาวร (ไม่ใช่การตายเสมอไป)", 
+                Career: "การสิ้นสุดอาชีพเดิม, การเปลี่ยนสายงานครั้งใหญ่, การปลดปล่อยตัวเองจากงานที่ติดขัด",
+                Finance: "การสิ้นสุดหนี้สิน, การเปลี่ยนแปลงพฤติกรรมการใช้จ่ายครั้งใหญ่",
+                advice: "การเปลี่ยนแปลงเป็นสิ่งที่หลีกเลี่ยงไม่ได้ จงยอมรับการสิ้นสุดของสิ่งเก่าเพื่อเปิดทางให้สิ่งใหม่ที่ดีกว่าเข้ามา"
+            },
+            "Temperance": { 
+                general: "ความพอดี, ความสมดุล, การผสมผสาน, ความอดกลั้น, การเยียวยา", 
+                Love: "ความรักที่สมดุลและยั่งยืน, การประนีประนอมในความสัมพันธ์, การเยียวยาบาดแผลในใจ", 
+                Career: "การทำงานร่วมกันอย่างกลมกลืน, การประสานงานที่ดี, การทำงานที่ต้องใช้ความละเอียดรอบคอบ",
+                Finance: "ความสมดุลระหว่างรายรับและรายจ่าย, การบริหารเงินแบบค่อยเป็นค่อยไป",
+                advice: "จงค้นหาความสมดุลในทุกด้านของชีวิต การผสมผสานที่ลงตัวจะนำมาซึ่งความสงบสุข"
+            },
+            "The Devil": { 
+                general: "พันธนาการ, การเสพติด, ความอยาก, วัตถุนิยม, การหลอกลวง", 
+                Love: "ความสัมพันธ์ที่เกิดจากตัณหา, การผูกมัดที่ไม่ดีต่อสุขภาพ, ความหึงหวงและการครอบครอง", 
+                Career: "การทำงานที่มีความโลภ, การถูกผูกมัดด้วยสัญญาที่ไม่เป็นธรรม, การแสวงหาอำนาจ",
+                Finance: "การติดหนี้, การพนัน, การใช้เงินตามความอยากโดยควบคุมไม่ได้",
+                advice: "จงตระหนักถึงพันธนาการที่คุณสร้างขึ้นเอง ปลดปล่อยตัวเองจากความอยากและวัตถุนิยม"
+            },
+            "The Tower": { 
+                general: "หายนะ, การทำลายอย่างฉับพลัน, การเปิดเผยความจริง, การพังทลายของโครงสร้างเดิม", 
+                Love: "การเลิกราอย่างรุนแรง, การเปิดเผยความลับในความสัมพันธ์, ความสัมพันธ์ที่ต้องยุติลงอย่างฉับพลัน", 
+                Career: "การล้มละลายของธุรกิจ, การตกงานอย่างไม่คาดคิด, การเปลี่ยนแปลงองค์กรครั้งใหญ่",
+                Finance: "ความเสียหายทางการเงินอย่างรุนแรง, การลงทุนที่พังทลาย",
+                advice: "การพังทลายนี้จำเป็นต่อการสร้างฐานรากใหม่ที่แข็งแกร่งกว่า จงยอมรับและเรียนรู้จากบทเรียนนี้"
+            },
+            "The Star": { 
+                general: "ความหวัง, การสร้างแรงบันดาลใจ, ความสงบ, การเติมเต็มจิตวิญญาณ", 
+                Love: "ความรักที่เต็มไปด้วยความหวัง, ความสัมพันธ์ที่เป็นแรงบันดาลใจให้กันและกัน, การเริ่มต้นที่ดีหลังความเจ็บปวด", 
+                Career: "แรงบันดาลใจใหม่ๆ ในการทำงาน, การทำงานที่สอดคล้องกับจิตวิญญาณ, ชื่อเสียงที่ดี",
+                Finance: "การเงินที่มีความหวัง, ได้รับการสนับสนุนทางการเงิน, สภาวะการเงินดีขึ้นตามลำดับ",
+                advice: "จงเชื่อในความหวังและศรัทธาในอนาคตที่สดใส จักรวาลกำลังนำทางคุณ"
+            },
+            "The Moon": { 
+                general: "ภาพลวงตา, ความกลัว, ความไม่แน่นอน, สัญชาตญาณที่ถูกบดบัง", 
+                Love: "ความสัมพันธ์ที่เต็มไปด้วยความสับสน, การหลอกลวงหรือความเข้าใจผิด, ความรักที่ไม่ชัดเจน", 
+                Career: "การงานที่เต็มไปด้วยความไม่แน่นอน, การถูกหลอกลวงในธุรกิจ, ควรระวังการตัดสินใจในที่มืด",
+                Finance: "การเงินที่ผันผวน, การลงทุนที่ดูดีแต่มีอะไรซ่อนอยู่, ควรระวังการถูกโกง",
+                advice: "จงระวังภาพลวงตาและความกลัวที่เกิดขึ้นจากความคิดของคุณ ค้นหาความจริงเบื้องหลังความสับสน"
+            },
+            "The Sun": { 
+                general: "ความสำเร็จ, ความสุข, ความมีชีวิตชีวา, ความชัดเจน, การเกิดใหม่", 
+                Love: "ความสุขและความชัดเจนในความสัมพันธ์, การแต่งงานหรือการมีบุตร, ความรักที่สดใส", 
+                Career: "ความสำเร็จที่ยิ่งใหญ่, ได้รับการยอมรับ, โครงการที่ประสบความสำเร็จอย่างงดงาม",
+                Finance: "ความมั่งคั่งและโชคลาภ, สภาวะทางการเงินที่สดใสและมั่นคง",
+                advice: "ชีวิตคุณเต็มไปด้วยความสุขและความชัดเจน จงแบ่งปันความมีชีวิตชีวานี้ให้กับผู้อื่น"
+            },
+            "Judgment": { 
+                general: "การตัดสินใจครั้งสำคัญ, การตื่นรู้, การประเมินตัวเอง, การให้อภัย", 
+                Love: "การประเมินความสัมพันธ์ครั้งสุดท้าย, การให้อภัยกันและกัน, การตัดสินใจที่จะก้าวต่อไปหรือยุติ", 
+                Career: "การได้รับการประเมินผลงาน, การตัดสินใจเปลี่ยนเส้นทางอาชีพตามเสียงเรียกร้องภายใน",
+                Finance: "การชำระหนี้สินครั้งใหญ่, การได้รับการตัดสินที่เป็นประโยชน์ในเรื่องทรัพย์สิน",
+                advice: "ถึงเวลาที่คุณจะต้องประเมินตัวเองอย่างเที่ยงตรง และตื่นรู้เพื่อก้าวเข้าสู่เฟสต่อไปของชีวิต"
+            },
+            "The World": { 
+                general: "ความสมบูรณ์, ความสำเร็จ, การบรรลุเป้าหมาย, การเดินทางไกล, การสำเร็จวงจร", 
+                Love: "ความรักที่สมบูรณ์แบบ, การเดินทางร่วมกัน, การแต่งงานที่ประสบความสำเร็จอย่างแท้จริง", 
+                Career: "การบรรลุเป้าหมายสูงสุดในอาชีพ, การจบโครงการที่ยิ่งใหญ่, การทำงานที่เกี่ยวข้องกับระดับโลก",
+                Finance: "ความมั่นคงทางการเงินในระดับที่พึงพอใจ, ความมั่งคั่งที่ยั่งยืน",
+                advice: "คุณได้ทำสำเร็จแล้ว จงเฉลิมฉลองความสมบูรณ์และเตรียมพร้อมสำหรับการเริ่มต้นวงจรใหม่ที่ยิ่งใหญ่กว่าเดิม"
+            }
+        };
 
         // --- Core Application Functions ---
         
@@ -398,11 +532,13 @@
             document.getElementById('selected-card-display').innerHTML = '';
             
             // Re-display User ID on reset
-            document.getElementById('user-id-display').textContent = `User ID: ${window.userId || '(กำลังโหลด...)'}`;
+            document.getElementById('user-id-display').textContent = `รหัสผู้ใช้งาน (User ID): ${window.userId || '(โหมด External Deployment)'}`;
         }
 
 
         async function pickCard(selectedCardElement, cardData) {
+            // No API Key check needed anymore!
+
             // Disable all card clicks
             document.querySelectorAll('.tarot-card').forEach(card => card.onclick = null);
 
@@ -435,10 +571,10 @@
                 </div>
             `;
             
-            await generatePrediction(cardData.name_en, currentTopic);
+            await generatePrediction(cardData.name_en, cardData.name_th, currentTopic);
         }
         
-        async function generatePrediction(cardNameEn, topic) {
+        async function generatePrediction(cardNameEn, cardNameTh, topic) {
             showLoading();
 
             const topicTh = {
@@ -448,84 +584,49 @@
                 'Finance': 'การเงิน/โชคลาภ'
             }[topic] || topic;
 
-            const systemPrompt = "คุณคือผู้เชี่ยวชาญด้านไพ่ทาโรต์ระดับโลกและนักพยากรณ์ที่มีความเมตตา ให้คำทำนายที่ละเอียดอ่อนและสร้างสรรค์ เขียนด้วยภาษาไทยที่เป็นมิตรและเข้าใจง่าย";
+            const meanings = TAROT_MEANINGS[cardNameEn];
             
-            const userQuery = `ฉันเลือกไพ่ ${cardNameEn} สำหรับคำถามเกี่ยวกับหัวข้อ ${topicTh} (${topic}). โปรดให้คำทำนายโดยละเอียด 3 ส่วนในรูปแบบ Markdown: 
-1. **ความหมายทั่วไปของไพ่:** อธิบายความหมายหลักของไพ่โดยสรุป
-2. **ความหมายเฉพาะเจาะจงในหัวข้อนี้:** ตีความหมายของไพ่ ${cardNameEn} ในบริบทของหัวข้อ ${topicTh} นี้โดยเฉพาะ
-3. **คำแนะนำที่สร้างสรรค์และกำลังใจ:** ให้คำแนะนำเชิงปฏิบัติการและข้อคิดเชิงบวกสำหรับการก้าวไปข้างหน้า
-
-กรุณาเขียนคำทำนายทั้งหมดเป็นภาษาไทยที่สวยงามและมีความหมายลึกซึ้ง`;
-
-            const payload = {
-                contents: [{ parts: [{ text: userQuery }] }],
-                tools: [{ "google_search": {} }],
-                systemInstruction: {
-                    parts: [{ text: systemPrompt }]
-                },
-            };
-
-            try {
-                const response = await exponentialBackoffFetch(API_URL + API_KEY, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-
-                const result = await response.json();
-                const candidate = result.candidates?.[0];
-
-                if (candidate && candidate.content?.parts?.[0]?.text) {
-                    const text = candidate.content.parts[0].text;
-                    const predictionContent = document.getElementById('prediction-content');
-                    
-                    // Convert markdown to HTML paragraphs/formatting for display
-                    let htmlContent = text
-                        .replace(/\*\*(.*?)\*\*/g, '<h3 class="text-xl font-bold text-red-600 mt-4 mb-2">$1</h3>') // Convert **Headers** to H3
-                        .replace(/\n\n/g, '</p><p class="text-gray-700 leading-relaxed text-base">') // Convert double newline to paragraphs
-                        .replace(/\n/g, '<br>') // Convert single newline to break
-                        .trim();
-                    
-                    if (!htmlContent.startsWith('<h3')) {
-                        htmlContent = '<p class="text-gray-700 leading-relaxed text-base">' + htmlContent;
-                    }
-
-                    predictionContent.innerHTML = htmlContent + (htmlContent.endsWith('</p>') ? '' : '</p>');
-
-                    // --- Extract and Display Grounding Sources ---
-                    let sources = [];
-                    const groundingMetadata = candidate.groundingMetadata;
-                    if (groundingMetadata && groundingMetadata.groundingAttributions) {
-                        sources = groundingMetadata.groundingAttributions
-                            .map(attribution => ({
-                                uri: attribution.web?.uri,
-                                title: attribution.web?.title,
-                            }))
-                            .filter(source => source.uri && source.title);
-                    }
-
-                    const sourcesList = document.getElementById('sources-list');
-                    sourcesList.innerHTML = '';
-                    if (sources.length > 0) {
-                        document.getElementById('citation-sources').classList.remove('hidden');
-                        sources.forEach(source => {
-                            const li = document.createElement('li');
-                            li.innerHTML = `<a href="${source.uri}" target="_blank" class="text-blue-500 hover:text-blue-700 hover:underline">${source.title}</a>`;
-                            sourcesList.appendChild(li);
-                        });
-                    } else {
-                        document.getElementById('citation-sources').classList.add('hidden');
-                    }
-
-                } else {
-                    showMessageBox("ไม่สามารถรับคำทำนายได้: โครงสร้างคำตอบไม่ถูกต้อง");
-                }
-            } catch (error) {
-                console.error("API Error:", error);
-                showMessageBox("เกิดข้อผิดพลาดในการเชื่อมต่อเพื่อรับคำทำนาย: " + error.message);
-            } finally {
+            if (!meanings) {
                 hideLoading();
+                showMessageBox(`ไม่พบความหมายสำหรับไพ่ ${cardNameTh}`);
+                return;
             }
+
+            // Construct the hardcoded prediction text
+            const predictionText = `
+**คำทำนายสำหรับหัวข้อ ${topicTh}**
+
+**1. ความหมายทั่วไปของไพ่ ${cardNameTh} (${cardNameEn}):**
+${meanings.general}
+
+**2. ความหมายเฉพาะเจาะจงในหัวข้อ ${topicTh}:**
+${meanings[topic]}
+
+**3. คำแนะนำที่สร้างสรรค์และกำลังใจ:**
+${meanings.advice}
+            `.trim();
+
+            await new Promise(resolve => setTimeout(resolve, 500)); // Simulate a short delay
+
+            hideLoading();
+
+            const predictionContent = document.getElementById('prediction-content');
+            
+            // Convert markdown style formatting to HTML
+            let htmlContent = predictionText
+                .replace(/\*\*(.*?)\*\*/g, '<h3 class="text-xl font-bold text-red-600 mt-4 mb-2">$1</h3>') // Convert **Headers** to H3
+                .replace(/\n\n/g, '</p><p class="text-gray-700 leading-relaxed text-base">') // Convert double newline to paragraphs
+                .replace(/\n/g, '<br>') // Convert single newline to break
+                .trim();
+            
+            if (!htmlContent.startsWith('<h3')) {
+                htmlContent = '<p class="text-gray-700 leading-relaxed text-base">' + htmlContent;
+            }
+
+            predictionContent.innerHTML = htmlContent;
+
+            // Hide the citation sources section as we are using hardcoded data
+            document.getElementById('citation-sources').classList.add('hidden');
         }
 
     </script>
